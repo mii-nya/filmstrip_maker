@@ -1,0 +1,844 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Vintage Film Strip Scroller</title>
+
+  <style>
+    :root{
+      /* ====== PC表示の幅 ====== */
+      --stage-w: 390px;
+
+      /* ====== スマホ録画トリミング用：外側の安全余白（左右） ======
+         16:9でトリミングするとき、Safariの上下UIを避けるための“逃げ”。
+         ※フィルム自体（穴/写真の比率）は変えず、外側に黒余白だけ追加します。 */
+      --mobile-safe-x: 8px;  /* ← 20〜48pxくらいで調整おすすめ */
+
+      /* ====== フィルム色 ====== */
+      --stage-bg: #0a0a0a;
+      --film-base: #1f1f1e;
+      --film-shade: #2a2a28;
+
+      /* ====== フィルム穴 ====== */
+      --sprocket-w: 38px;
+      --hole-w: 18px;
+      --hole-h: 12px;
+      --hole-gap: 12px;
+      --hole-radius: 2px;
+      --hole-color: #cbbf9a;
+      --sprocket-pad: 12px; /* JSで自動調整 */
+
+      /* ====== コマ ====== */
+      --window-pad-y: 10px;
+      --window-pad-x: 8px;
+      --frame-gap: 14px;
+      --frame-h: 176px;
+
+      /* ====== UI ====== */
+      --ui-pad: 10px;
+      --ui-gap: 10px;
+      --slider-w: 160px;
+    }
+
+    *{ box-sizing:border-box; }
+
+    html, body{
+      height:100%;
+      margin:0;
+      padding:0;
+      background:#000;
+      color:#eee;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    }
+
+    /* ===== レイアウト切り替え ===== */
+    body.mobile{
+      overflow:hidden;
+      overscroll-behavior: none;
+      -webkit-overflow-scrolling: auto;
+      background:#000;
+    }
+
+    body.desktop{
+      overflow:auto;
+      display:grid;
+      place-items:center;
+      padding:18px;
+      background:#111;
+    }
+
+    /* ===== スマホ：フルスクリーン＋“外側に黒余白” =====
+       stageWrap は画面いっぱい固定。
+       stageBox が左右に安全余白分だけ縮み、左右に黒い余白が出る。 */
+    body.mobile .stageWrap{
+      position:fixed;
+      inset:0;
+      width:100vw;
+      height:100dvh;
+      background:#000;
+      padding-left: var(--mobile-safe-x);
+      padding-right: var(--mobile-safe-x);
+    }
+    body.mobile .stageBox{
+      position:relative;
+      width:100%;
+      height:100%;
+    }
+
+    /* ===== PC：従来（そのまま） ===== */
+    body.desktop .stageWrap{
+      width:min(var(--stage-w), 92vw);
+      aspect-ratio: 9 / 16;
+      position:relative;
+      box-shadow: 0 10px 40px rgba(0,0,0,.45);
+      border:1px solid #222;
+      background:#000;
+      padding:0;
+    }
+    body.desktop .stageBox{
+      position:absolute;
+      inset:0;
+    }
+
+    /* ===== ステージ共通 ===== */
+    .stage{
+      position:absolute;
+      inset:0;
+      width:100%;
+      height:100%;
+      background:var(--stage-bg);
+      border-radius:0;
+      overflow:hidden;
+      border:0;
+      touch-action: manipulation;
+    }
+
+    /* ====== UI（ステージの上に重ねる） ====== */
+    .toolbar{
+      position:absolute;
+      left:var(--ui-pad);
+      right:var(--ui-pad);
+      top:var(--ui-pad);
+      z-index:80;
+
+      display:flex;
+      gap:var(--ui-gap);
+      align-items:center;
+      justify-content:space-between;
+      flex-wrap:wrap;
+
+      background:rgba(10,10,10,.38);
+      border:1px solid rgba(255,255,255,.14);
+      backdrop-filter: blur(10px);
+      padding:10px 12px;
+      border-radius:14px;
+
+      opacity:1;
+      transform: translateY(0);
+      transition: opacity .25s ease, transform .25s ease;
+      user-select:none;
+      pointer-events:auto;
+    }
+    .toolbar.hidden{
+      opacity:0;
+      transform: translateY(-10px);
+      pointer-events:none;
+    }
+    .toolbar .left{
+      display:flex;
+      gap:10px;
+      align-items:center;
+      flex-wrap:wrap;
+    }
+    input[type="file"]{ color:#eee; max-width: 220px; }
+    .btn{
+      background:#2a2a2a;
+      color:#eee;
+      border:1px solid rgba(255,255,255,.15);
+      border-radius:10px;
+      padding:8px 12px;
+      cursor:pointer;
+    }
+    .btn:hover{ background:#333; }
+    .hint{ font-size:12px; opacity:.85; }
+    .slider{ width:var(--slider-w); }
+
+    .dropOverlay{
+      position:absolute;
+      inset:0;
+      display:none;
+      place-items:center;
+      background:rgba(0,0,0,.55);
+      border:2px dashed rgba(255,255,255,.25);
+      z-index:50;
+      text-align:center;
+      padding:18px;
+    }
+    .dropOverlay.show{ display:grid; }
+
+    .pausedBadge{
+      position:absolute;
+      right:10px;
+      top:10px;
+      background:rgba(0,0,0,.55);
+      border:1px solid rgba(255,255,255,.20);
+      padding:6px 10px;
+      border-radius:999px;
+      font-size:12px;
+      z-index:85;
+      display:none;
+      pointer-events:none;
+    }
+    .paused .pausedBadge{ display:block; }
+
+    /* ====== フィルム ====== */
+    .film{
+      position:absolute;
+      inset:0;
+      background:
+        radial-gradient(1200px 600px at 30% 20%, rgba(255,255,255,.05), transparent 60%),
+        linear-gradient(180deg, rgba(255,255,255,.06), rgba(255,255,255,0) 35%),
+        linear-gradient(90deg, rgba(0,0,0,.35), transparent 25%, transparent 75%, rgba(0,0,0,.35));
+    }
+    .sprocket{
+      position:absolute;
+      top:0; bottom:0;
+      width:var(--sprocket-w);
+      background:
+        linear-gradient(180deg, var(--film-shade), var(--film-base)),
+        repeating-linear-gradient(180deg, rgba(255,255,255,.03) 0 2px, rgba(0,0,0,0) 2px 6px);
+      display:flex;
+      flex-direction:column;
+      align-items:center;
+      padding-top: var(--sprocket-pad);
+      padding-bottom: var(--sprocket-pad);
+      gap:var(--hole-gap);
+      z-index:5;
+    }
+    .sprocket.left{ left:0; }
+    .sprocket.right{ right:0; }
+    .hole{
+      width:var(--hole-w);
+      height:var(--hole-h);
+      background:
+        linear-gradient(180deg, rgba(255,255,255,.18), rgba(0,0,0,.08)),
+        var(--hole-color);
+      border-radius:var(--hole-radius);
+      box-shadow: inset 0 0 0 1px rgba(0,0,0,.12);
+      opacity:.95;
+    }
+
+    .window{
+      position:absolute;
+      top:0; bottom:0;
+      left:var(--sprocket-w);
+      right:var(--sprocket-w);
+      overflow:hidden;
+      padding:var(--window-pad-y) var(--window-pad-x);
+      z-index:10;
+    }
+    .strip{
+      will-change: transform;
+      display:flex;
+      flex-direction:column;
+      gap:var(--frame-gap);
+      transform: translateY(0px);
+    }
+    .frame{
+      background:#0f0f0f;
+      height: var(--frame-h);
+      overflow:hidden;
+      border:0;
+      border-radius:0;
+      position:relative;
+      box-shadow: 0 2px 0 rgba(255,255,255,.04), 0 14px 26px rgba(0,0,0,.35);
+      cursor: pointer;
+    }
+    .frame img{
+      width:100%;
+      height:100%;
+      object-fit:cover;
+      display:block;
+      transform-origin:center center;
+      pointer-events:none;
+    }
+    .grain{
+      pointer-events:none;
+      position:absolute;
+      inset:0;
+      background-image:
+        radial-gradient(rgba(255,245,220,.07) 1px, transparent 1px),
+        radial-gradient(rgba(255,255,255,.04) 1px, transparent 1px);
+      background-size: 3px 3px, 4px 4px;
+      background-position: 0 0, 2px 1px;
+      mix-blend-mode: overlay;
+      opacity:.14;
+      z-index:20;
+    }
+    .vignette{
+      pointer-events:none;
+      position:absolute;
+      inset:0;
+      background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.35) 100%);
+      z-index:21;
+      opacity:.55;
+    }
+
+    /* ====== 読み込み中オーバーレイ ====== */
+    .loadingOverlay{
+      position:absolute;
+      inset:0;
+      display:none;
+      place-items:center;
+      z-index:200;
+      background:rgba(80,80,80,.35);
+      backdrop-filter: blur(4px);
+      color:#fff;
+      text-align:center;
+      pointer-events:auto;
+    }
+    .loadingOverlay.show{ display:grid; }
+    .loadingBox{
+      background:rgba(0,0,0,.45);
+      border:1px solid rgba(255,255,255,.18);
+      border-radius:14px;
+      padding:14px 16px;
+      min-width: 220px;
+    }
+    .spinner{
+      width:22px; height:22px;
+      border-radius:50%;
+      border:3px solid rgba(255,255,255,.25);
+      border-top-color: rgba(255,255,255,.9);
+      margin:0 auto 10px auto;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin{ to{ transform: rotate(360deg);} }
+    .loadingText{ font-size:14px; margin:0; }
+    .loadingSub{ font-size:12px; opacity:.85; margin:6px 0 0 0; }
+
+    /* ====== Crop Editor ====== */
+    .editorOverlay{
+      position:absolute;
+      inset:0;
+      z-index:120;
+      display:none;
+      background:rgba(0,0,0,.65);
+      backdrop-filter: blur(6px);
+    }
+    .editorOverlay.show{ display:block; }
+
+    .editorPanel{
+      position:absolute;
+      left:12px; right:12px; top:12px;
+      background:rgba(20,20,20,.72);
+      border:1px solid rgba(255,255,255,.18);
+      border-radius:14px;
+      padding:10px;
+      display:flex;
+      gap:10px;
+      align-items:center;
+      justify-content:space-between;
+      flex-wrap:wrap;
+      z-index:2;
+    }
+    .editorPanel .left{
+      display:flex;
+      gap:10px;
+      align-items:center;
+      flex-wrap:wrap;
+    }
+    .editorStage{
+      position:absolute;
+      left:0; right:0;
+      top:78px; bottom:0;
+      display:grid;
+      place-items:center;
+      padding:18px;
+      z-index:1;
+    }
+    .editorFrame{
+      width:min(92vw, 520px);
+      aspect-ratio: 16 / 9;
+      background:#0f0f0f;
+      overflow:hidden;
+      border-radius:0;
+      border:1px solid rgba(255,255,255,.18);
+      box-shadow: 0 18px 40px rgba(0,0,0,.55);
+      position:relative;
+    }
+    .editorFrame img{
+      width:100%;
+      height:100%;
+      object-fit:cover;
+      transform-origin:center center;
+      user-select:none;
+      -webkit-user-drag:none;
+      touch-action:none;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="stageWrap">
+    <div class="stageBox">
+      <div class="toolbar" id="toolbar">
+        <div class="left">
+          <input id="picker" type="file" accept="image/*" multiple />
+          <button class="btn" id="toggle">一時停止</button>
+          <label class="hint">速度:
+            <input class="slider" id="speed" type="range" min="20" max="220" value="90" />
+          </label>
+        </div>
+        <div class="hint">5秒後に自動でUI非表示 / タップ or マウス移動で再表示</div>
+      </div>
+
+      <div class="stage" id="stage">
+        <div class="dropOverlay" id="overlay">
+          <div>
+            <div style="font-size:16px; font-weight:700; margin-bottom:6px;">ここに写真をドロップ</div>
+            <div class="hint">取り込み時に自動で軽量化します</div>
+          </div>
+        </div>
+
+        <div class="pausedBadge">PAUSED</div>
+
+        <div class="film">
+          <div class="sprocket left" id="holesL"></div>
+          <div class="sprocket right" id="holesR"></div>
+
+          <div class="window">
+            <div class="strip" id="strip"></div>
+          </div>
+
+          <div class="grain"></div>
+          <div class="vignette"></div>
+        </div>
+
+        <div class="loadingOverlay" id="loading">
+          <div class="loadingBox">
+            <div class="spinner"></div>
+            <p class="loadingText">読み込み中…</p>
+            <p class="loadingSub" id="loadingSub">0 / 0</p>
+          </div>
+        </div>
+
+        <div class="editorOverlay" id="editor">
+          <div class="editorPanel">
+            <div class="left">
+              <span class="hint">PAUSED中：ドラッグで位置 / ピンチ or スライダーで拡大</span>
+              <label class="hint">ズーム
+                <input class="slider" id="zoom" type="range" min="1" max="4" step="0.01" value="1">
+              </label>
+            </div>
+            <div class="right" style="display:flex; gap:8px; align-items:center;">
+              <button class="btn" id="resetCrop">リセット</button>
+              <button class="btn" id="saveCrop">保存</button>
+              <button class="btn" id="deleteImg">削除</button>
+              <button class="btn" id="closeCrop">閉じる</button>
+            </div>
+          </div>
+
+          <div class="editorStage">
+            <div class="editorFrame">
+              <img id="editorImg" alt="">
+            </div>
+          </div>
+        </div>
+      </div><!-- stage -->
+    </div><!-- stageBox -->
+  </div><!-- stageWrap -->
+
+  <script>
+    // ===== デバイス判定（スマホだけフルスクリーン）=====
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    const mobileUA = /iPhone|Android.+Mobile|iPad|iPod/.test(navigator.userAgent);
+    const isMobile = (coarse && window.innerWidth < 900) || mobileUA;
+    document.body.classList.add(isMobile ? 'mobile' : 'desktop');
+
+    const stage = document.getElementById('stage');
+    const picker = document.getElementById('picker');
+    const strip = document.getElementById('strip');
+    const toggleBtn = document.getElementById('toggle');
+    const speedSlider = document.getElementById('speed');
+    const overlay = document.getElementById('overlay');
+    const toolbar = document.getElementById('toolbar');
+
+    const loading = document.getElementById('loading');
+    const loadingSub = document.getElementById('loadingSub');
+
+    // UI hide/show
+    const UI_HIDE_DELAY_MS = 5000;
+    let uiTimer = null;
+    function hideUI(){ toolbar.classList.add('hidden'); clearTimeout(uiTimer); uiTimer = null; }
+    function resetHideUITimer(){ clearTimeout(uiTimer); uiTimer = setTimeout(hideUI, UI_HIDE_DELAY_MS); }
+    function showUI(){ toolbar.classList.remove('hidden'); resetHideUITimer(); }
+    resetHideUITimer();
+
+    function showLoading(total, done){
+      loadingSub.textContent = `${done} / ${total}`;
+      loading.classList.add('show');
+    }
+    function updateLoading(total, done){
+      loadingSub.textContent = `${done} / ${total}`;
+    }
+    function hideLoading(){ loading.classList.remove('show'); }
+
+    // Placeholder (青)
+    const placeholderSvgs = Array.from({length: 8}).map((_,i)=>{
+      const bg = (i%2===0) ? '#2c3e50' : '#34495e';
+      const text = `PHOTO ${i+1}`;
+      const svg = encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700">
+          <rect width="100%" height="100%" fill="${bg}"/>
+          <text x="50%" y="50%" fill="#ecf0f1" font-size="90" font-family="system-ui"
+            text-anchor="middle" dominant-baseline="middle">${text}</text>
+        </svg>
+      `);
+      return `data:image/svg+xml;charset=utf-8,${svg}`;
+    });
+
+    let urls = [...placeholderSvgs];
+    let paused = false;
+
+    // Holes (fill to bottom)
+    function buildHoles(){
+      const holesL = document.getElementById('holesL');
+      const holesR = document.getElementById('holesR');
+      holesL.innerHTML = '';
+      holesR.innerHTML = '';
+
+      const stageRect = stage.getBoundingClientRect();
+      const styles = getComputedStyle(document.documentElement);
+      const holeH = parseFloat(styles.getPropertyValue('--hole-h'));
+      const gap   = parseFloat(styles.getPropertyValue('--hole-gap'));
+
+      const approxPad = 12;
+      const usableH = stageRect.height - approxPad * 2;
+      const unit = holeH + gap;
+
+      let count = Math.ceil(usableH / unit);
+      if (count < 1) count = 1;
+
+      const needed = (count * holeH) + ((count - 1) * gap);
+      let pad = (stageRect.height - needed) / 2;
+      pad = Math.max(6, pad);
+
+      document.documentElement.style.setProperty('--sprocket-pad', `${pad}px`);
+
+      for(let i=0;i<count;i++){
+        const a = document.createElement('div'); a.className='hole';
+        const b = document.createElement('div'); b.className='hole';
+        holesL.appendChild(a); holesR.appendChild(b);
+      }
+    }
+
+    // Crop data
+    const cropMap = new Map();
+    function applyCropsToVisibleFrames(){
+      const imgs = strip.querySelectorAll('.frame img');
+      imgs.forEach(img=>{
+        const key = img.closest('.frame')?.dataset?.src;
+        const saved = key ? cropMap.get(key) : null;
+        if(saved){
+          img.style.transform = `translate(${saved.x}px, ${saved.y}px) scale(${saved.scale})`;
+        }else{
+          img.style.transform = '';
+        }
+      });
+    }
+
+    // C) recycle list (no double DOM)
+    function getFrameUnitPx(){
+      const rs = getComputedStyle(document.documentElement);
+      const h = parseFloat(rs.getPropertyValue('--frame-h'));
+      const g = parseFloat(rs.getPropertyValue('--frame-gap'));
+      return h + g;
+    }
+
+    function renderFrames(){
+      strip.innerHTML = '';
+      urls.forEach((src)=>{
+        const frame = document.createElement('div');
+        frame.className = 'frame';
+        frame.dataset.src = src;
+
+        const img = document.createElement('img');
+        img.src = src;
+        img.loading = 'eager';
+
+        const saved = cropMap.get(src);
+        if(saved){
+          img.style.transform = `translate(${saved.x}px, ${saved.y}px) scale(${saved.scale})`;
+        }
+        frame.appendChild(img);
+        strip.appendChild(frame);
+      });
+      applyCropsToVisibleFrames();
+    }
+
+    // Animation
+    let y = 0;
+    let lastT = performance.now();
+    function tick(t){
+      const dt = (t - lastT) / 1000;
+      lastT = t;
+
+      if(!paused){
+        const speed = Number(speedSlider.value);
+        y -= speed * dt;
+
+        const unit = getFrameUnitPx();
+        while(y <= -unit && strip.children.length > 0){
+          y += unit;
+          strip.appendChild(strip.firstElementChild);
+        }
+        strip.style.transform = `translateY(${y}px)`;
+      }
+      requestAnimationFrame(tick);
+    }
+
+    // B) downscale at import
+    const DOWNSCALE_MAX = 1920;
+    const JPEG_QUALITY  = 0.82;
+
+    async function fileToDownscaledObjectURL(file){
+      const bitmap = await createImageBitmap(file);
+      const width = bitmap.width, height = bitmap.height;
+
+      const maxSide = Math.max(width, height);
+      const scale = maxSide > DOWNSCALE_MAX ? (DOWNSCALE_MAX / maxSide) : 1;
+
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+
+      const ctx = canvas.getContext('2d', {alpha:false});
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      bitmap.close?.();
+
+      const blob = await new Promise((resolve)=>canvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY));
+      return URL.createObjectURL(blob);
+    }
+
+    async function addFiles(fileList){
+      const files = Array.from(fileList).filter(f => f.type.startsWith('image/'));
+      if(files.length === 0) return;
+
+      const isPlaceholderOnly = urls.every(u => u.startsWith('data:image/svg+xml'));
+      if(isPlaceholderOnly) urls = [];
+
+      showLoading(files.length, 0);
+      hideUI();
+
+      let done = 0;
+      for(const f of files){
+        try{
+          const downsizedUrl = await fileToDownscaledObjectURL(f);
+          urls.push(downsizedUrl);
+        }catch(err){
+          urls.push(URL.createObjectURL(f));
+        }
+        done += 1;
+        updateLoading(files.length, done);
+        await new Promise(r => setTimeout(r, 0));
+      }
+
+      renderFrames();
+      y = 0;
+      hideLoading();
+      showUI();
+    }
+
+    picker.addEventListener('change', (e)=> addFiles(e.target.files));
+
+    // Pause/Resume
+    function togglePause(){
+      if(editor.classList.contains('show')) closeEditor();
+      paused = !paused;
+      stage.classList.toggle('paused', paused);
+      toggleBtn.textContent = paused ? '再開' : '一時停止';
+      showUI();
+    }
+    toggleBtn.addEventListener('click', (e)=>{ e.stopPropagation(); togglePause(); });
+    speedSlider.addEventListener('input', ()=> showUI());
+
+    stage.addEventListener('click', ()=> showUI());
+    window.addEventListener('mousemove', ()=> showUI(), {passive:true});
+    window.addEventListener('touchstart', ()=> showUI(), {passive:true});
+
+    // DnD
+    stage.addEventListener('dragenter', (e)=>{ e.preventDefault(); overlay.classList.add('show'); showUI(); });
+    stage.addEventListener('dragover', (e)=>{ e.preventDefault(); });
+    stage.addEventListener('dragleave', (e)=>{ e.preventDefault(); overlay.classList.remove('show'); });
+    stage.addEventListener('drop', async (e)=>{
+      e.preventDefault();
+      overlay.classList.remove('show');
+      if(e.dataTransfer?.files) await addFiles(e.dataTransfer.files);
+    });
+
+    // Open editor (delegation)
+    function maybeOpenEditorFromEvent(e){
+      if(!paused) return;
+      const frame = e.target.closest ? e.target.closest('.frame') : null;
+      if(!frame) return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      const key = frame.dataset.src;
+      if(key) openEditorFor(key);
+    }
+    strip.addEventListener('touchend', maybeOpenEditorFromEvent, {passive:false});
+    strip.addEventListener('pointerup', maybeOpenEditorFromEvent);
+    strip.addEventListener('click', maybeOpenEditorFromEvent);
+
+    // Editor
+    const editor = document.getElementById('editor');
+    const editorImg = document.getElementById('editorImg');
+    const zoom = document.getElementById('zoom');
+    const btnReset = document.getElementById('resetCrop');
+    const btnSave = document.getElementById('saveCrop');
+    const btnDelete = document.getElementById('deleteImg');
+    const btnClose = document.getElementById('closeCrop');
+
+    let editingKey = null;
+    let current = { scale: 1, x: 0, y: 0 };
+    const SCALE_MAX = 4;
+
+    function applyTransformToImg(imgEl, t){
+      imgEl.style.transform = `translate(${t.x}px, ${t.y}px) scale(${t.scale})`;
+    }
+
+    function openEditorFor(srcKey){
+      if(!paused) return;
+      editingKey = srcKey;
+      const saved = cropMap.get(srcKey);
+      current = saved ? {...saved} : { scale: 1, x: 0, y: 0 };
+
+      editorImg.src = srcKey;
+      zoom.value = String(current.scale);
+      applyTransformToImg(editorImg, current);
+
+      editor.classList.add('show');
+      showUI();
+    }
+
+    function closeEditor(){
+      editor.classList.remove('show');
+      editingKey = null;
+    }
+
+    zoom.addEventListener('input', ()=>{
+      current.scale = Number(zoom.value);
+      applyTransformToImg(editorImg, current);
+    });
+
+    btnReset.addEventListener('click', ()=>{
+      current = { scale: 1, x: 0, y: 0 };
+      zoom.value = "1";
+      applyTransformToImg(editorImg, current);
+    });
+
+    btnSave.addEventListener('click', ()=>{
+      if(!editingKey) return;
+      cropMap.set(editingKey, {...current});
+      applyCropsToVisibleFrames();
+      closeEditor();
+    });
+
+    btnClose.addEventListener('click', closeEditor);
+
+    editor.addEventListener('click', (e)=>{
+      if(e.target === editor) closeEditor();
+    });
+
+    btnDelete.addEventListener('click', ()=>{
+      if(!editingKey) return;
+      const ok = confirm('画像を削除しますか？');
+      if(!ok) return;
+
+      urls = urls.filter(u => u !== editingKey);
+      cropMap.delete(editingKey);
+
+      if(urls.length === 0){
+        urls = [...placeholderSvgs];
+      }
+
+      renderFrames();
+      y = 0;
+      closeEditor();
+      showUI();
+    });
+
+    // Drag to pan (no pointer capture)
+    let dragging = false;
+    let last = {x:0, y:0};
+
+    editorImg.addEventListener('pointerdown', (e)=>{
+      dragging = true;
+      last = {x:e.clientX, y:e.clientY};
+    });
+
+    editorImg.addEventListener('pointermove', (e)=>{
+      if(!dragging) return;
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      last = {x:e.clientX, y:e.clientY};
+      current.x += dx;
+      current.y += dy;
+      applyTransformToImg(editorImg, current);
+    });
+
+    editorImg.addEventListener('pointerup', ()=>{ dragging = false; });
+    editorImg.addEventListener('pointercancel', ()=>{ dragging = false; });
+
+    window.addEventListener('pointerup', ()=>{ dragging = false; }, {passive:true});
+    window.addEventListener('pointercancel', ()=>{ dragging = false; }, {passive:true});
+    window.addEventListener('touchend', ()=>{ dragging = false; }, {passive:true});
+    window.addEventListener('touchcancel', ()=>{ dragging = false; }, {passive:true});
+
+    // Pinch zoom
+    let pinch = {active:false, dist:0, startScale:1};
+    function dist2(a,b){
+      const dx = a.clientX - b.clientX;
+      const dy = a.clientY - b.clientY;
+      return Math.hypot(dx,dy);
+    }
+
+    editorImg.addEventListener('touchstart', (e)=>{
+      if(e.touches.length === 2){
+        pinch.active = true;
+        pinch.dist = dist2(e.touches[0], e.touches[1]);
+        pinch.startScale = current.scale;
+      }
+    }, {passive:false});
+
+    editorImg.addEventListener('touchmove', (e)=>{
+      if(!pinch.active || e.touches.length !== 2) return;
+      e.preventDefault();
+      const d = dist2(e.touches[0], e.touches[1]);
+      const ratio = d / pinch.dist;
+      current.scale = Math.min(SCALE_MAX, Math.max(1, pinch.startScale * ratio));
+      zoom.value = String(current.scale);
+      applyTransformToImg(editorImg, current);
+    }, {passive:false});
+
+    editorImg.addEventListener('touchend', (e)=>{
+      if(e.touches.length < 2) pinch.active = false;
+    });
+
+    // Init
+    window.addEventListener('resize', buildHoles);
+    buildHoles();
+    renderFrames();
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
